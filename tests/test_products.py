@@ -4,7 +4,8 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import ValidationError
 
-from app.core.exceptions import BadRequestException
+from app.core.exceptions import BadRequestException, NotFoundException
+from app.repositories.offer_repository import offer_repository
 from app.schemas.product import (
     ProductCreate,
     ProductMaterial,
@@ -212,3 +213,59 @@ async def test_update_product_self_variant_rejected():
         with pytest.raises(BadRequestException) as exc_info:
             await product_service.update_product(mock_db, prod_a_id, update_in)
         assert exc_info.value.error_code == "INVALID_VARIANT_PRODUCT"
+
+
+@pytest.mark.asyncio
+async def test_delete_product_removes_from_variants_and_offers():
+    prod_id = uuid4()
+    mock_db = AsyncMock()
+
+    with (
+        patch("app.services.product_service.product_repository") as mock_prod_repo,
+        patch("app.services.product_service.offer_repository") as mock_offer_repo,
+    ):
+        mock_prod_repo.get_by_id = AsyncMock(return_value=MagicMock(id=prod_id))
+        mock_prod_repo.remove_variant_from_all_products = AsyncMock()
+        mock_offer_repo.remove_product_from_all_offers = AsyncMock()
+        mock_prod_repo.delete = AsyncMock(return_value=True)
+
+        await product_service.delete_product(mock_db, prod_id)
+
+        mock_prod_repo.remove_variant_from_all_products.assert_awaited_once_with(mock_db, prod_id)
+        mock_offer_repo.remove_product_from_all_offers.assert_awaited_once_with(mock_db, prod_id)
+        mock_prod_repo.delete.assert_awaited_once_with(mock_db, prod_id, soft=True)
+
+
+@pytest.mark.asyncio
+async def test_delete_product_not_found_skips_offer_cleanup():
+    prod_id = uuid4()
+    mock_db = AsyncMock()
+
+    with (
+        patch("app.services.product_service.product_repository") as mock_prod_repo,
+        patch("app.services.product_service.offer_repository") as mock_offer_repo,
+    ):
+        mock_prod_repo.get_by_id = AsyncMock(return_value=None)
+        mock_offer_repo.remove_product_from_all_offers = AsyncMock()
+
+        with pytest.raises(NotFoundException) as exc_info:
+            await product_service.delete_product(mock_db, prod_id)
+
+        assert exc_info.value.error_code == "PRODUCT_NOT_FOUND"
+        mock_offer_repo.remove_product_from_all_offers.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_offer_repository_remove_product_from_all_offers():
+    prod_id = uuid4()
+    mock_db = AsyncMock()
+
+    await offer_repository.remove_product_from_all_offers(mock_db, prod_id)
+
+    mock_db.execute.assert_awaited_once()
+    stmt = mock_db.execute.call_args.args[0]
+    from sqlalchemy.dialects import postgresql
+    compiled = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "DELETE FROM offer_products" in compiled
+    assert str(prod_id) in compiled
+    mock_db.flush.assert_awaited_once()

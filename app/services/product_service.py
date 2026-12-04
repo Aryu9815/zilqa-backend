@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.repositories.category_repository import category_repository
+from app.repositories.offer_repository import offer_repository
 from app.repositories.product_repository import product_repository
 from app.schemas.common import PaginatedResponse
 from app.schemas.product import (
@@ -351,6 +352,9 @@ class ProductService:
 
         # Bidirectional cleanup: remove this product from all other products' variants
         await product_repository.remove_variant_from_all_products(db, product_id)
+
+        # Remove this product from all offers
+        await offer_repository.remove_product_from_all_offers(db, product_id)
 
         deleted = await product_repository.delete(db, product_id, soft=True)
         if not deleted:

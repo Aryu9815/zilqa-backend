@@ -3,8 +3,11 @@ from decimal import Decimal
 from typing import Any, List, Optional, Tuple
 from uuid import UUID
 import asyncpg
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_transaction
+from app.models.offer import OfferProduct
 from app.repositories.base_repository import BaseRepository
 from app.schemas.offer import OfferCreate, OfferType, OfferUpdate
 
@@ -335,6 +338,16 @@ class OfferRepository(BaseRepository):
             WHERE user_id = $1 AND status != 'cancelled'
         """
         return await self.fetch_val(query, user_id, connection=connection) or 0
+
+    async def remove_product_from_all_offers(
+        self,
+        db: AsyncSession,
+        product_id: UUID,
+    ) -> None:
+        """Remove a product from all offers in offer_products."""
+        stmt = delete(OfferProduct).where(OfferProduct.product_id == product_id)
+        await db.execute(stmt)
+        await db.flush()
 
 
 offer_repository = OfferRepository()
