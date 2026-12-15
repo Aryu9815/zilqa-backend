@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
     mobile_number VARCHAR(255),
     google_id VARCHAR(255),
     is_active BOOLEAN DEFAULT true NOT NULL,
+    is_deleted BOOLEAN DEFAULT false NOT NULL,
     otp VARCHAR(10),
     otp_expires_at TIMESTAMPTZ,
     country_code VARCHAR(25),

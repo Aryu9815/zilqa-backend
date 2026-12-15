@@ -159,6 +159,44 @@ class OrderRepository(BaseRepository):
         """
         return await self.fetch_all(query, order_id, connection=connection)
 
+    async def get_items_by_order_ids(
+        self,
+        order_ids: List[UUID],
+        connection: Optional[asyncpg.Connection] = None
+    ) -> List[asyncpg.Record]:
+        if not order_ids:
+            return []
+        query = """
+            SELECT id, order_id, product_id, product_name, product_image_url,
+                   price, quantity, unit_price,
+                   discount_type, discount_value, discount_amount,
+                   final_unit_price, total_price,
+                   is_active, is_deleted, created_at, updated_at
+            FROM order_items
+            WHERE order_id = ANY($1::uuid[])
+            ORDER BY id ASC
+        """
+        return await self.fetch_all(query, order_ids, connection=connection)
+
+    async def list_all_by_user(
+        self,
+        user_id: UUID,
+        connection: Optional[asyncpg.Connection] = None
+    ) -> List[asyncpg.Record]:
+        query = """
+            SELECT o.id, o.user_id, o.status, o.payment_status,
+                   o.razorpay_order_id, o.razorpay_payment_id, o.razorpay_signature,
+                   o.subtotal, o.discount_amount, o.shipping_amount, o.total_amount,
+                   o.currency, o.coupon_code, o.shipping_address,
+                   o.is_active, o.is_deleted, o.created_at, o.updated_at,
+                   u.name AS customer_name, u.email AS customer_email
+            FROM orders o
+            JOIN users u ON o.user_id = u.id
+            WHERE o.user_id = $1 AND o.is_deleted = FALSE
+            ORDER BY o.created_at DESC
+        """
+        return await self.fetch_all(query, user_id, connection=connection)
+
     async def list_by_user(
         self,
         user_id: UUID,

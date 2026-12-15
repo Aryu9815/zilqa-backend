@@ -1,9 +1,18 @@
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 import asyncpg
 
 from app.repositories.base_repository import BaseRepository
+
+USER_SELECT_COLUMNS = (
+    "id, name, email, mobile_number, password_hash, google_id, "
+    "is_active, is_deleted, is_email_verified, country_code, created_at, updated_at"
+)
+USER_PUBLIC_COLUMNS = (
+    "id, name, email, mobile_number, google_id, "
+    "is_active, is_deleted, is_email_verified, country_code, created_at, updated_at"
+)
 
 
 class UserRepository(BaseRepository):
@@ -11,14 +20,71 @@ class UserRepository(BaseRepository):
     async def get_by_id(
         self,
         user_id: UUID,
+        include_deleted: bool = False,
         connection: Optional[asyncpg.Connection] = None
     ) -> Optional[asyncpg.Record]:
-        query = """
-            SELECT id, name, email, mobile_number, password_hash, google_id, is_active, country_code, created_at, updated_at
+        conditions = ["id = $1"]
+        if not include_deleted:
+            conditions.append("is_deleted = FALSE")
+        query = f"""
+            SELECT {USER_SELECT_COLUMNS}
             FROM users
-            WHERE id = $1
+            WHERE {" AND ".join(conditions)}
         """
         return await self.fetch_one(query, user_id, connection=connection)
+
+    async def list_users(
+        self,
+        page: int = 1,
+        limit: int = 20,
+        search: Optional[str] = None,
+        is_active: Optional[bool] = None,
+        country_code: Optional[str] = None,
+        include_deleted: bool = False,
+        connection: Optional[asyncpg.Connection] = None
+    ) -> Tuple[List[asyncpg.Record], int]:
+        conditions: List[str] = []
+        params: List[Any] = []
+        idx = 1
+
+        if not include_deleted:
+            conditions.append("is_deleted = FALSE")
+
+        if is_active is not None:
+            conditions.append(f"is_active = ${idx}")
+            params.append(is_active)
+            idx += 1
+
+        if country_code:
+            conditions.append(f"UPPER(country_code) = UPPER(${idx})")
+            params.append(country_code.strip())
+            idx += 1
+
+        if search:
+            search_pattern = f"%{search.strip()}%"
+            conditions.append(
+                f"(name ILIKE ${idx} OR email ILIKE ${idx} OR COALESCE(mobile_number, '') ILIKE ${idx})"
+            )
+            params.append(search_pattern)
+            idx += 1
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+        count_query = f"SELECT COUNT(*) FROM users {where_clause}"
+        total = await self.fetch_val(count_query, *params, connection=connection) or 0
+
+        offset = (page - 1) * limit
+        params.extend([limit, offset])
+
+        query = f"""
+            SELECT {USER_PUBLIC_COLUMNS}
+            FROM users
+            {where_clause}
+            ORDER BY created_at DESC
+            LIMIT ${idx} OFFSET ${idx + 1}
+        """
+        records = await self.fetch_all(query, *params, connection=connection)
+        return records, total
 
     async def get_by_email(
         self,
@@ -87,6 +153,7 @@ class UserRepository(BaseRepository):
         email: Optional[str] = None,
         password_hash: Optional[str] = None,
         is_active: Optional[bool] = None,
+        is_email_verified: Optional[bool] = None,
         google_id: Optional[str] = None,
         mobile_number: Optional[str] = None,
         country_code: Optional[str] = None,
@@ -112,6 +179,10 @@ class UserRepository(BaseRepository):
             updates.append(f"is_active = ${idx}")
             params.append(is_active)
             idx += 1
+        if is_email_verified is not None:
+            updates.append(f"is_email_verified = ${idx}")
+            params.append(is_email_verified)
+            idx += 1
         if google_id is not None:
             updates.append(f"google_id = ${idx}")
             params.append(google_id)
@@ -134,10 +205,28 @@ class UserRepository(BaseRepository):
         query = f"""
             UPDATE users
             SET {", ".join(updates)}
-            WHERE id = ${idx}
-            RETURNING id, name, email, mobile_number, google_id, country_code, is_active, created_at, updated_at
+            WHERE id = ${idx} AND is_deleted = FALSE
+            RETURNING {USER_PUBLIC_COLUMNS}
         """
         return await self.fetch_one(query, *params, connection=connection)
+
+    async def delete(
+        self,
+        user_id: UUID,
+        soft: bool = True,
+        connection: Optional[asyncpg.Connection] = None
+    ) -> bool:
+        if soft:
+            query = """
+                UPDATE users
+                SET is_deleted = TRUE, is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+                WHERE id = $1 AND is_deleted = FALSE
+                RETURNING id
+            """
+        else:
+            query = "DELETE FROM users WHERE id = $1 RETURNING id"
+        res = await self.fetch_one(query, user_id, connection=connection)
+        return res is not None
 
     async def update_country_code(
         self,

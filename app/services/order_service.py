@@ -542,18 +542,19 @@ class OrderService:
             raise NotFoundException(message="Order not found", error_code="ORDER_NOT_FOUND")
         return order
 
-    async def list_user_orders(
-        self,
-        user_id: UUID,
-        page: int = 1,
-        limit: int = 20
-    ) -> PaginatedResponse[OrderResponse]:
-        records, total = await order_repository.list_by_user(user_id, page=page, limit=limit)
+    async def _build_order_responses(self, records: List[asyncpg.Record]) -> List[OrderResponse]:
+        if not records:
+            return []
+
+        order_ids = [r["id"] for r in records]
+        items_records = await order_repository.get_items_by_order_ids(order_ids)
+        items_by_order: Dict[UUID, List[OrderItemResponse]] = {}
+        for item_rec in items_records:
+            oid = item_rec["order_id"]
+            items_by_order.setdefault(oid, []).append(OrderItemResponse.model_validate(dict(item_rec)))
+
         orders: List[OrderResponse] = []
         for r in records:
-            items_records = await order_repository.get_items_by_order_id(r["id"])
-            order_items = [OrderItemResponse.model_validate(dict(i)) for i in items_records]
-
             shipping_addr = r.get("shipping_address")
             if isinstance(shipping_addr, str):
                 try:
@@ -561,10 +562,18 @@ class OrderService:
                 except Exception:
                     pass
 
+            customer_info = None
+            if r.get("customer_name"):
+                customer_info = OrderCustomerInfo(
+                    id=r["user_id"],
+                    name=r["customer_name"],
+                    email=r["customer_email"]
+                )
+
             orders.append(OrderResponse(
                 id=r["id"],
                 user_id=r["user_id"],
-                customer=OrderCustomerInfo(id=r["user_id"], name=r["customer_name"], email=r["customer_email"]),
+                customer=customer_info,
                 status=r["status"],
                 payment_status=r["payment_status"],
                 subtotal=Decimal(str(r["subtotal"])),
@@ -577,13 +586,27 @@ class OrderService:
                 razorpay_order_id=r.get("razorpay_order_id"),
                 razorpay_payment_id=r.get("razorpay_payment_id"),
                 razorpay_signature=r.get("razorpay_signature"),
-                items=order_items,
+                items=items_by_order.get(r["id"], []),
                 is_active=bool(r.get("is_active", True)),
                 is_deleted=bool(r.get("is_deleted", False)),
                 created_at=r["created_at"],
                 updated_at=r["updated_at"]
             ))
 
+        return orders
+
+    async def list_all_user_orders(self, user_id: UUID) -> List[OrderResponse]:
+        records = await order_repository.list_all_by_user(user_id)
+        return await self._build_order_responses(records)
+
+    async def list_user_orders(
+        self,
+        user_id: UUID,
+        page: int = 1,
+        limit: int = 20
+    ) -> PaginatedResponse[OrderResponse]:
+        records, total = await order_repository.list_by_user(user_id, page=page, limit=limit)
+        orders = await self._build_order_responses(records)
         pagination = calculate_pagination(total, page, limit)
         return PaginatedResponse(data=orders, pagination=pagination)
 
@@ -606,41 +629,7 @@ class OrderService:
             page=page,
             limit=limit
         )
-        orders: List[OrderResponse] = []
-        for r in records:
-            items_records = await order_repository.get_items_by_order_id(r["id"])
-            order_items = [OrderItemResponse.model_validate(dict(i)) for i in items_records]
-
-            shipping_addr = r.get("shipping_address")
-            if isinstance(shipping_addr, str):
-                try:
-                    shipping_addr = json.loads(shipping_addr)
-                except Exception:
-                    pass
-
-            orders.append(OrderResponse(
-                id=r["id"],
-                user_id=r["user_id"],
-                customer=OrderCustomerInfo(id=r["user_id"], name=r["customer_name"], email=r["customer_email"]),
-                status=r["status"],
-                payment_status=r["payment_status"],
-                subtotal=Decimal(str(r["subtotal"])),
-                discount_amount=Decimal(str(r["discount_amount"])),
-                shipping_amount=Decimal(str(r["shipping_amount"])),
-                total_amount=Decimal(str(r["total_amount"])),
-                currency=r.get("currency") or "INR",
-                coupon_code=r.get("coupon_code"),
-                shipping_address=shipping_addr,
-                razorpay_order_id=r.get("razorpay_order_id"),
-                razorpay_payment_id=r.get("razorpay_payment_id"),
-                razorpay_signature=r.get("razorpay_signature"),
-                items=order_items,
-                is_active=bool(r.get("is_active", True)),
-                is_deleted=bool(r.get("is_deleted", False)),
-                created_at=r["created_at"],
-                updated_at=r["updated_at"]
-            ))
-
+        orders = await self._build_order_responses(records)
         pagination = calculate_pagination(total, page, limit)
         return PaginatedResponse(data=orders, pagination=pagination)
 

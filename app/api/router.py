@@ -27,6 +27,7 @@ api_router.include_router(auth.router)
 
 # User Profile & Addresses
 api_router.include_router(users.router)
+api_router.include_router(users.admin_router)
 api_router.include_router(addresses.router)
 
 # Countries (Public & Admin)
